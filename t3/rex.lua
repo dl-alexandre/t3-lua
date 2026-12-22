@@ -66,6 +66,7 @@ function M.new(options)
   opts.base_url = opts.base_url or "http://127.0.0.1:3773"
   opts.timeout = opts.timeout or 8000
   opts.transport = opts.transport or M.transport
+  if opts.transport == M.transport then opts.transport_yields = true end
   return HTTP.new(opts)
 end
 
@@ -112,6 +113,7 @@ function M.setup(options)
       return { count = #items, projects = items }
     end,
   }
+  if options and options.board then require("t3.rex.board").setup(client, options) end
   return client
 end
 

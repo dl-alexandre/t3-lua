@@ -19,6 +19,11 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/.well-known/t3/environment":
             self.reply({"environmentId": "env-1"})
+        elif self.path == "/api/orchestration/shell":
+            if self.headers.get("x-t3-orchestration-protocol") != "2":
+                return self.reply({}, 400)
+            self.reply({"projects": [{"id": "p1", "title": "Notes"}], "threads": [
+                {"id": "t1", "projectId": "p1", "title": "Outline", "status": "running"}]})
         elif self.path == "/api/projects":
             if self.headers.get("Authorization") != "Bearer fixture":
                 return self.reply({"error": "private error"}, 401)
@@ -48,13 +53,18 @@ def main():
             return p.stdout if success else p.stderr
 
         report = json.loads(rex("config", "check", "./init.lua", "--json"))
-        assert report["bindings"] == 2 and not report["diagnostics"]
+        assert report["bindings"] == 3 and not report["diagnostics"]
+        assert "t3_board" in {action["name"] for action in report["actions"]}
         assert json.loads(rex("do", "./smoke.lua")) == {"ok": True, "environmentId": "env-1"}
         action = ("do", "./init.lua", "--action")
         assert json.loads(rex(*action, "t3_environment_id")) == "env-1"
         assert json.loads(rex(*action, "t3_projects")) == {
             "count": 1, "projects": [{"id": "p1", "title": "Notes"}]
         }
+        if not report.get("plugins"):
+            assert json.loads(rex(*action, "t3_board")) == {
+                "count": 1, "threads": [{"id": "t1", "title": "Outline", "subtitle": "Notes", "detail": "Running"}]
+            }
         del env["T3_ENVIRONMENT_TOKEN"]
         message = rex(*action, "t3_projects", success=False)
         assert "T3 HTTP 401" in message and "private error" not in message

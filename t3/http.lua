@@ -58,6 +58,7 @@ local json = require("t3.json")
 ---@field timeout integer
 ---@field max_body_bytes integer
 ---@field transport T3Transport
+---@field transport_yields boolean
 local HTTP = {}
 HTTP.__index = HTTP
 
@@ -128,12 +129,13 @@ local function new(options)
   end
   return setmetatable({
     base_url = base_url, headers = headers, transport = options.transport,
+    transport_yields = options.transport_yields == true,
     timeout = positive(options.timeout or 30000, "timeout"),
     max_body_bytes = positive(options.max_body_bytes or 16777216, "max_body_bytes"),
   }, HTTP)
 end
 
----@param options {base_url:string, transport:T3Transport, token?:string, auth_scheme?:string, headers?:table, timeout?:integer, max_body_bytes?:integer}
+---@param options {base_url:string, transport:T3Transport, transport_yields?:boolean, token?:string, auth_scheme?:string, headers?:table, timeout?:integer, max_body_bytes?:integer}
 ---@return T3HTTP?, T3Error?
 function HTTP.new(options)
   return checked(new, options)
@@ -260,6 +262,9 @@ end
 
 local function send(client, req, err)
   if not req then return nil, err end
+  -- Lua 5.1 cannot yield across pcall. Coroutine transports must report
+  -- failures as nil, reason so the host can suspend and resume the call.
+  if client.transport_yields then return HTTP.finish(req, client.transport(req)) end
   local ok, raw, reason = pcall(client.transport, req)
   if not ok then return HTTP.finish(req, nil, raw) end
   return HTTP.finish(req, raw, reason)

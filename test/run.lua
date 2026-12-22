@@ -218,4 +218,86 @@ test("event reads return immediately, coalesce and keep secrets off argv", funct
   rex = nil
 end)
 
+test("a yielding transport resumes and still normalizes errors", function()
+  local http = assert(HTTP.new {
+    base_url = origin, transport_yields = true, transport = function(req) return coroutine.yield(req) end,
+  })
+  local thread = coroutine.create(function() return HTTP.Orchestration.shell_snapshot(http) end)
+  local started, req = coroutine.resume(thread)
+  assert(started and req.headers["x-t3-orchestration-protocol"] == "2")
+  local finished, result, err = coroutine.resume(thread, nil, "timeout")
+  assert(finished and not result and err.kind == "transport" and err.details == "timeout")
+end)
+
+local Board = require("t3.board")
+local function respond(body)
+  raw = { status = 200, headers = { ["content-type"] = "application/json" }, body = body }
+end
+
+test("board filters by project, request and literal search and preserves selection by id", function()
+  respond([=[{
+    "projects":[{"id":"a","title":"Tools"},{"id":"b","title":"App"}],
+    "threads":[
+      {"id":"1","projectId":"a","title":"Test [a]","status":"running","updatedAt":"2026-12-20T18:00:00Z"},
+      {"id":"2","projectId":"b","title":"Archived","archivedAt":"2026-12-01"},
+      {"id":"3","projectId":"a","title":"Deleted","deletedAt":"2026-12-20"},
+      {"id":"4","projectId":"a","title":"New","pendingRuntimeRequest":{"blocking":false},
+       "updatedAt":"2026-12-21T20:00:00Z","archivedAt":null,"latestVisibleMessage":{"text":"a\nb"}},
+      {"id":"5","projectId":"b","title":"Note","status":"completed","pendingRuntimeRequest":null}
+    ]}]=])
+  local snapshot = assert(Board.snapshot(client))
+  local rows, position = Board.filter(snapshot, nil, "", false, "1")
+  assert(#rows == 3 and rows[1].id == "4" and position == 2)
+  assert(rows[1].preview == "a b" and rows[1].pending and not rows[3].pending)
+  assert(#Board.filter(snapshot, "b", "", true) == 0)
+  assert(Board.filter(snapshot, nil, "[A]", false)[1].id == "1")
+  assert(#Board.filter(snapshot, "a", "tools", false) == 2)
+  raw = nil
+end)
+
+test("conversation reads only visible roles, removes terminal escapes and verifies thread identity", function()
+  respond([=[{"projection":{"thread":{"id":"a/b"},"messages":[
+    {"role":"assistant","text":"\u001b]52;c;secret\u0007large\ntext"},
+    {"role":"system","text":"internal"},
+    {"role":"user","text":"hidden","workflowScript":true},
+    {"role":"user","text":"","attachments":[{}]}
+  ]},"hasMoreHistory":true}]=])
+  local detail = assert(Board.conversation(client, "a/b"))
+  assert(request.url == origin .. "/api/orchestration/threads/a%2Fb/bounded")
+  assert(detail.has_older and #detail.messages == 2 and detail.messages[2].text == "[attachment]")
+  assert(not detail.messages[1].text:find("\27") and detail.messages[1].text:find("large\ntext"))
+  failed("protocol", Board.conversation(client, "other"))
+  respond('{"projection":{"thread":{"id":"a"},"messages":[{"threadId":"b","text":"other"}]}}')
+  failed("protocol", Board.conversation(client, "a"))
+  respond('{"projects":[],"threads":null}')
+  failed("protocol", Board.snapshot(client))
+  raw = nil
+end)
+
+test("1.0 palette opens recent messages only for the chosen thread", function()
+  local actions, picks = {}, 0
+  rex = {
+    action = function(spec) actions[spec.name] = spec.run end,
+    ui = { pick = function(opts)
+      picks = picks + 1
+      if picks == 1 then return opts.items[2].id end
+      assert(opts.items[1].title == "Selected reply")
+    end },
+  }
+  local function transport(req)
+    if req.url == origin .. "/api/orchestration/shell" then
+      respond('{"projects":[],"threads":[{"id":"a","title":"A"},{"id":"b","title":"B"}]}')
+    elseif req.url == origin .. "/api/orchestration/threads/b/bounded" then
+      respond('{"projection":{"thread":{"id":"b"},"messages":[{"role":"assistant","text":"Selected reply"}]}}')
+    else
+      error("unexpected request")
+    end
+    return raw
+  end
+  require("t3.rex").setup { board = true, transport = transport }
+  actions.t3_board({ origin = "palette" })
+  assert(picks == 2)
+  raw, rex = nil, nil
+end)
+
 print(passed .. " tests passed")
