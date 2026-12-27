@@ -2,13 +2,14 @@
 import json
 import os
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 import subprocess
 import shutil
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
+from write_fixture import RPCFixture, exercise_writes
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,7 @@ def thread(n, project_id, title, status, preview):
     }
 
 
-class T3(BaseHTTPRequestHandler):
+class T3(RPCFixture):
     code = 200
     last_package = 29
     paths = []
@@ -33,11 +34,14 @@ class T3(BaseHTTPRequestHandler):
         thread(4, "b", "Write migration notes", "completed", "The migration guide is ready."),
     ]
     rows[0]["pendingRuntimeRequest"] = {"kind": "user_input", "blocking": True}
+    rows[1]["activeRunId"] = "run-a"
 
     def log_message(self, *_):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/ws?"):
+            return self.websocket()
         self.paths.append(self.path)
         if self.headers.get("Authorization") != self.server.expected:
             return self.send_error(401)
@@ -56,6 +60,15 @@ class T3(BaseHTTPRequestHandler):
                     {"role": "assistant", "text": "\n".join(f"Package {i}" for i in range(self.last_package + 1))},
                 ],
             }}
+            pending = next((row.get("pendingRuntimeRequest") for row in self.rows if row["id"] == "t2"), None)
+            if pending:
+                body["projection"]["runtimeRequests"] = [{
+                    **pending, "status": "pending", "responseCapability": {"type": "live"},
+                }]
+                body["projection"]["turnItems"] = [{
+                    "type": "approval_request", "requestId": pending["id"], "requestKind": "command",
+                    "prompt": "Run fixture command?",
+                }]
         else:
             return self.send_error(404)
         data = b"{" if self.code in (401, 403) else json.dumps(body).encode()
@@ -78,6 +91,11 @@ def wait_for(fetch, accept, timeout=8):
 
 
 def exercise(rex, config):
+    if "--native-keys" in sys.argv or "--writes" in sys.argv:
+        report = json.loads(rex("config", "check", str(config), "--json"))
+        if not report.get("plugins"):
+            raise SystemExit("Use Rex Server 1.1.0-preview.4 for native block tests. "
+                             "Run test/integration.py for the Rex 1.0 palette.")
     rex("new", "test", "--shell=none", "--", "/bin/sleep", "90")
     wait_for(lambda: rex("block", "types", "--json"), lambda s: FLAVOR in s)
     opened = json.loads(rex("do", "-s", "test", "t3_board", "--json"))
@@ -109,6 +127,10 @@ def exercise(rex, config):
     native_keys = info()["native_keys"]
     if "--native-keys" in sys.argv:
         assert native_keys
+    if "--writes" in sys.argv:
+        exercise_writes(T3, screen, key, info)
+    else:
+        assert not info()["writable"]
     key("s")
     screen("1 / 1", "Running", "Index new packages")
     call("next_status")
@@ -197,6 +219,7 @@ def exercise(rex, config):
     key("q")
     wait_for(lambda: rex("block", "ls", "-s", "test", "--json"), lambda s: block not in s)
     assert T3.paths.count("/api/orchestration/threads/t2/bounded") >= 3
+    assert len(T3.commands) == (5 if "--writes" in sys.argv else 0)
 
 
 def main():
@@ -209,14 +232,14 @@ def main():
         shutil.copytree(ROOT / "t3", Path(tmp) / "t3")
         config = Path(tmp) / "init.lua"
         config.write_text((ROOT / "init.lua").read_text().replace("board = true,", """
-          board = true,
+          board = true, writes = os.getenv("FIXTURE_WRITES") == "yes",
           environments = { { name = "Remote", base_url = os.getenv("REMOTE_URL"),
                              token = os.getenv("REMOTE_TOKEN") } },
         """))
         endpoint = f"unix://{tmp}/rex.sock"
         env = dict(os.environ, T3_HTTP_URL=f"http://127.0.0.1:{http.server_port}",
                    REMOTE_URL=f"http://127.0.0.1:{remote.server_port}", REMOTE_TOKEN="remote-test",
-                   T3_ENVIRONMENT_TOKEN="local-test")
+                   T3_ENVIRONMENT_TOKEN="local-test", FIXTURE_WRITES="yes" if "--writes" in sys.argv else "no")
         env.pop("REX_BLOCK", None)
         env.pop("REX_CLIENT", None)
 

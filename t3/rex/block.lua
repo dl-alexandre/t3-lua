@@ -4,10 +4,11 @@ local Controller = require("t3.rex.controller")
 local view = require("t3.rex.view")
 local json = require("t3.json")
 
-local environments = {}
+local environments, writable = {}, false
 local config = assert(json.decode(os.getenv("T3_BOARD_CONFIG") or "[]"))
 for i, entry in ipairs(config) do
-  environments[i] = { name = entry.name, client = assert(adapter.new(entry)) }
+  environments[i] = { name = entry.name, client = assert(adapter.new(entry)), writes = entry.writes == true }
+  writable = writable or entry.writes == true
 end
 assert(#environments > 0, "missing T3 board configuration")
 
@@ -51,6 +52,9 @@ rex.block_type {
     first = action("Go to first", "home"),
     latest = action("Go to last or follow messages", "end"),
     open_thread = action("Open recent messages", { "enter", "right" }),
+    send_message = writable and action("Compose T3 message", "m") or nil,
+    interrupt_run = writable and action("Review T3 run interruption", "x") or nil,
+    review_approval = writable and action("Review T3 approval", "p") or nil,
     back = action("Go back or clear filters", { "esc", "left" }),
     help = action("Show T3 keys", "?"),
     quit = action("Close T3 board", "q"),

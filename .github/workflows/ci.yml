@@ -27,6 +27,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
       - name: Install Rex Server 1.1.0-preview.4 for this job
         working-directory: ${{ runner.temp }}
         run: |
@@ -37,3 +40,5 @@ jobs:
           dirname "$(find "$PWD/rex-bin" -type f -name rex -print -quit)" >> "$GITHUB_PATH"
       - name: Check real block keys, state restoration and live updates
         run: python3 test/board_integration.py --native-keys --poll
+      - name: Check confirmed thread writes over loopback WebSocket
+        run: python3 test/board_integration.py --native-keys --writes

@@ -1,12 +1,12 @@
-# t3-lua 0.2.0
+# t3-lua 0.3.0
 
 Pure Lua 5.1 for all 74 [T3 Code 0.1.18 environment HTTP routes](https://github.com/pingdotgg/t3code/blob/v0.1.18/packages/contracts/src/environmentHttp.ts).
-The catalog extends [t3-elixir 0.6.4](https://github.com/dl-alexandre/t3-elixir/tree/v0.6.4/lib/t3/http)
-with `HTTP.Preview.open` and 14 voice procedures for synthesis, OpenRouter sign-in and model unloading.
-The optional [Rex thread board](#rex-thread-board) uses two read-only HTTP
-procedures. The core requires neither Rex nor an MCP or WebSocket session.
+The [Rex thread board](#rex-thread-board) is read-only by default. Enable
+[thread commands](#thread-commands) per environment to send a message,
+interrupt a run or review an approval. The Lua client also works without Rex.
 
-- `t3.lua` exports `VERSION`, `HTTP`, `Thread` and `json`. `t3/board.lua` projects T3 responses into threads and messages.
+- `t3.lua` exports `VERSION`, `HTTP`, `RPC`, `Thread` and `json`. `t3/board.lua` projects threads, messages and approval details.
+- `t3/rpc.lua` implements [native T3 commands](https://github.com/pingdotgg/t3code/blob/v0.1.18/packages/contracts/src/orchestrationV2.ts) with a pluggable transport.
 - `t3/thread.lua` exposes `Thread.status(shell_row)`. Missing lifecycle flags are `nil`. Compare explicitly with `true` and `false`.
 - `t3/rex.lua` and `t3/rex/` contain the Rex transport, actions and native block.
 - `t3/http.lua` handles requests, auth and responses. `t3/catalog.lua` holds routes and LuaLS signatures.
@@ -77,7 +77,7 @@ Agent and task counts can overlap. The attention queue excludes nonblocking ques
 
 Enter opens recent user and assistant messages. The block refreshes this bounded
 snapshot every five seconds at the bottom. Scroll up to pause and press End to
-follow again. The board never sends messages, approvals or commands to T3.
+follow again. Browsing, searching and polling only read from T3.
 
 | Keys | Action |
 | --- | --- |
@@ -100,6 +100,41 @@ the same thread still matches. Keep sensitive text out of searches. Messages,
 rows and credentials stay out of saved state. Transient failures mark cached
 data stale. A 401 or 403 clears both views and pauses polling even if the error
 body is malformed. Update the server's credentials and reload the configuration.
+
+### Thread commands
+
+To enable writes for the default environment, add `writes = true` alongside
+`board = true` in `setup`. Set `writes = true` separately on each additional
+environment that should allow writes. Existing configurations stay read-only.
+The Rex adapter needs a native Bearer token with `orchestration:read` and
+`orchestration:operate`, plus [Node.js 22.4+](https://nodejs.org/api/globals.html#class-websocket)
+on the Rex server's PATH for the WebSocket connection. No npm packages are required.
+HTTP reads still need only curl.
+
+| Block key | Palette action | What happens |
+| --- | --- | --- |
+| `m` | Send T3 Message (`t3_send`) | Compose one line. Type `send` to start a turn or `queue` to follow the active run. |
+| `x` | Interrupt T3 Run (`t3_interrupt`) | Review the active run ID and type `interrupt` to request cancellation of that run. |
+| `p` | Review T3 Approval (`t3_approval`) | Read the pending permission request and type an offered one-time decision, `accept` or `decline`. |
+
+Interrupting a run leaves queued work eligible to start. Rex sends messages
+with the server source and respects an existing queue hold. Use T3 to stop
+the entire thread or resume a held queue.
+
+In the native block, scroll through the review, press Enter at the bottom and
+type the confirmation. Esc cancels. In the palette, choose **Continue to
+confirmation** after reviewing the details. Bind an action with
+`rex.bind("cmd+shift+m", "t3_send")`. The palette actions require interactive
+input. Use the Lua RPC client for programmatic commands.
+
+The board checks the selected thread, run and approval again before submitting.
+If they changed, refresh the list and review the new target. Questions,
+user-only cards, project or session grants, special overrides, push hooks and
+requests without a matching live approval card must be handled in T3.
+Drafts, approvals and tickets stay out of saved preferences. The adapter
+obtains a fresh RPC ticket for each command and passes it and the payload
+through stdin. A sequence receipt confirms acceptance. Follow the thread to
+see the result. If the outcome is unknown, inspect the thread before any retry.
 
 ### Environments and automation
 
@@ -170,7 +205,35 @@ if not page then error(failure.message) end
 return page.body
 ```
 
-### Transport contract
+### Native RPC transport
+
+The helpers mirror [T3.RPC.Thread](https://github.com/dl-alexandre/t3-elixir/blob/v0.6.4/lib/t3/rpc/thread.ex).
+Supply an authenticated `transport(request)` that sends one Effect RPC
+`Request` table and returns its decoded `Exit` table with matching `requestId`.
+Use `transport_yields = true` for a yielding transport. The Rex implementation
+in `t3/rex/rpc.lua` connects to `/ws` with protocol 2 and an RPC-bound ticket.
+
+```lua
+local RPC = require("t3.rpc")
+local rpc = assert(RPC.new { transport = rpc_transport })
+local receipt, err = RPC.Thread.dispatch(rpc, thread_id, text, {
+  command_id = command_id, message_id = message_id,
+  mode = "start_immediately", created_by = "user", creation_source = "server",
+})
+-- Other operations, each with a distinct command ID
+-- RPC.Thread.interrupt(rpc, thread_id, run_id, { command_id = stop_id })
+-- RPC.Thread.respond(rpc, thread_id, request_id, "decline", { command_id = decision_id })
+```
+
+Choose stable, unique IDs before a write. Other dispatch modes include
+`queue_after_active`, `defer_start`, `steer_active` and `restart_active`. The last
+two require `target_run_id`. The low-level helpers act on the supplied IDs
+without interactive prompts. Verify the request and decision in your own UI.
+Return `nil, { kind = "transport", code = "not_sent", message = ... }` only when
+the command definitely did not leave the client. A lost or malformed receipt
+returns `nil, err` with `err.code == "outcome_unknown"`. No automatic retries.
+
+### HTTP transport contract
 
 `transport(request)` receives `method`, absolute `url`, lowercase `headers`,
 optional encoded `body`, `timeout` in milliseconds and `max_body_bytes`.
@@ -211,4 +274,6 @@ With a Rex server running, use `python3 test/integration.py` to exercise Rex and
 curl against a temporary loopback fixture. Set `LUA=lua5.1` to include LuaSocket.
 With the preview CLI on PATH, `python3 test/board_integration.py --show` starts
 a temporary isolated Rex server and prints actual block captures. Add `--poll --native-keys`
-to require preview.4 key support and exercise live refresh. The test uses its own sessions and config.
+to require preview.4 key support and exercise live refresh. Add `--writes` to
+exercise the confirmation flows against a disposable loopback WebSocket server.
+The tests use synthetic credentials and their own sessions and config.

@@ -1,5 +1,6 @@
 -- Keep all request/selection state on the block, never on the shared plugin.
 local Board = require("t3.board")
+local Write = require("t3.rex.write")
 local Controller = {}
 
 local function save(b)
@@ -40,6 +41,7 @@ local function reset(c)
   c.thread, c.detail, c.lines, c.project = nil, nil, nil, nil
   c.top, c.last_page, c.restore, c.error = nil, nil, nil, nil
   c.denied, c.missing = false, false
+  c.review, c.busy, c.notice = nil, nil, nil
 end
 
 local function restore(c, state)
@@ -62,6 +64,7 @@ local function select_environment(b, index)
   reset(c)
   c.environment = index
   c.name = c.environments[index].name
+  c.writable = c.environments[index].writes == true
   -- Ignore any outstanding read from the old environment, even if the user
   -- switches away and back before it finishes.
   c.generation = (c.generation or 0) + 1
@@ -76,9 +79,20 @@ local function open(b, row)
   b:set_title("T3 Messages")
 end
 
+local function denied(b, err)
+  if not err or (err.code ~= 401 and err.code ~= 403) then return false end
+  local c = b.cache
+  reset(c)
+  c.denied, c.error = true, Board.error_message(err)
+  b:set_title("T3 Threads")
+  save(b)
+  b:redraw()
+  return true
+end
+
 local function refresh(b)
   local c = b.cache
-  if c.loading then return end
+  if c.loading or c.review or c.busy then return end
   c.loading = true
   b:redraw()
   local generation = c.generation
@@ -92,14 +106,8 @@ local function refresh(b)
     else result, err = Board.snapshot(client) end
     if generation ~= c.generation then return end
     c.loading = false
-    if err and (err.code == 401 or err.code == 403) then
-      reset(c)
-      c.denied = true
-      block:set_title("T3 Threads")
-      save(block)
-    elseif c.thread ~= requested then
-      return refresh(block)
-    end
+    if denied(block, err) then return end
+    if c.thread ~= requested then return refresh(block) end
     c.error = err and Board.error_message(err)
     if err then
       if err.code == 404 and c.thread then
@@ -163,7 +171,7 @@ end
 -- mode so letters like 'q' and 'r' remain text while entering a search.
 function Controller.search(b, args)
   local c = b.cache
-  if not c.snapshot or c.thread or c.editing or c.help then return end
+  if not c.snapshot or c.thread or c.editing or c.help or c.review or c.busy then return end
   local generation = c.generation
   c.previous, c.editing = c.query, true
   local query = args and args.query or b:input { title = "Search T3 threads" }
@@ -178,6 +186,64 @@ function Controller.search(b, args)
   save(b)
 end
 
+local commands = { m = "send", x = "interrupt", p = "approval" }
+
+local function prepare(b, action)
+  local c = b.cache
+  local row = c.thread or c.rows[c.index]
+  if not c.writable or not row or c.loading or c.denied or c.error then return end
+  c.busy = "Preparing…"
+  local env = c.environments[c.environment]
+  -- Message polling doesn't refresh the shell. Refresh its run and request
+  -- before showing a review in an open conversation.
+  if c.thread then
+    local current, err = Write.current(env, row)
+    if not current then
+      c.busy = nil
+      if not denied(b, err) then c.notice = Board.error_message(err) end
+      return
+    end
+    row = current
+  end
+  local message
+  if action == "send" then
+    message = b:input { title = "Message · " .. row.title }
+    if not message then c.busy = nil return end
+  end
+  local op, err = Write.prepare(env, row, action, message)
+  c.busy = nil
+  if denied(b, err) then return end
+  if err then c.notice = Board.error_message(err) return end
+  c.review = { op = op, first = 1 }
+end
+
+local function review_key(b, k)
+  local c, review = b.cache, b.cache.review
+  if k == "esc" or k == "left" or k == "q" then c.review = nil return end
+  local step = review.page or 1
+  local moves = { up = -1, k = -1, down = 1, j = 1, pageup = -step, pagedown = step }
+  if moves[k] then review.first = review.first + moves[k] end
+  if k == "home" then review.first = 1 end
+  if k == "end" then review.first = review.last or 1 end
+  if k ~= "enter" or not review.last or review.first < review.last then return end
+  local op = review.op
+  c.busy = "Confirming…"
+  local answer = b:input { title = "Type " .. op.word .. " to confirm" }
+  c.review, c.busy = nil, nil
+  if not Write.confirmed(op, answer) then c.notice = "Cancelled" return end
+  c.busy = "Checking target…"
+  b:redraw()
+  local receipt, err = Write.submit(op, answer)
+  c.busy = nil
+  if denied(b, err) then return end
+  if err then
+    c.notice = Board.error_message(err)
+    return
+  end
+  c.notice = "Command accepted · sequence " .. receipt.sequence
+  refresh(b)
+end
+
 local function dispatch(b, k)
   local c = b.cache
   if k == "?" then c.help = not c.help return end
@@ -185,6 +251,8 @@ local function dispatch(b, k)
     if k == "esc" then c.help = false end
     return
   end
+  c.notice = nil
+  if commands[k] then return prepare(b, commands[k]) end
   if k == "r" then return refresh(b) end
   if k == "e" and #c.environments > 1 then
     select_environment(b, c.environment % #c.environments + 1)
@@ -230,6 +298,8 @@ end
 
 function Controller.key(b, e)
   local c, k = b.cache, e.key
+  if c.busy then return end
+  if c.review then return review_key(b, k) end
   if c.editing then
     search(c, e)
   else
@@ -249,6 +319,7 @@ function Controller.info(b)
     totals = c.snapshot and c.snapshot.counts,
     open = c.thread ~= nil, loading = c.loading, denied = c.denied,
     native_keys = c.native_keys == true,
+    writable = c.writable, reviewing = c.review ~= nil, busy = c.busy ~= nil,
   }
 end
 

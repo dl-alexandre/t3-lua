@@ -77,6 +77,10 @@ local function summarize(thread, project)
     title = title ~= "" and title or "Untitled thread",
     status = status, category = category, pending = facts.request.pending == true,
     attention = facts.waiting_for_user == true, request_kind = facts.request.kind,
+    request_id = identifier(facts.request.id) and facts.request.id or nil,
+    user_only = facts.request.user_only,
+    run_id = identifier(thread.activeRunId) and thread.activeRunId or nil,
+    latest_run_id = identifier(thread.latestRunId) and thread.latestRunId or nil,
     agents = facts.running_subagent_count, tasks = facts.pending_background_tasks,
     settled = facts.settled, completion_held = facts.completion_held,
     preview = object(latest) and label(latest.text) or "",
@@ -137,7 +141,7 @@ function Board.filter(snapshot, project, search, pending, selected, category, at
   return matches, index
 end
 
-function Board.conversation(client, id)
+local function projection(client, id)
   local response, err = HTTP.Orchestration.thread_bounded_snapshot(client, id)
   if not response then return nil, err end
   local body = response.body
@@ -145,6 +149,12 @@ function Board.conversation(client, id)
   if not object(p) or not object(p.thread) or p.thread.id ~= id or not json.is_array(p.messages) then
     return invalid("thread snapshot")
   end
+  return p, nil, body.hasMoreHistory == true
+end
+
+function Board.conversation(client, id)
+  local p, err, has_older = projection(client, id)
+  if not p then return nil, err end
   local messages = {}
   for _, m in ipairs(p.messages) do
     if not object(m) or (present(m.threadId) and m.threadId ~= id) then return invalid("message") end
@@ -156,12 +166,78 @@ function Board.conversation(client, id)
       end
     end
   end
-  return { messages = messages, has_older = body.hasMoreHistory == true }
+  return { messages = messages, has_older = has_older }
+end
+
+-- Shell summaries identify a pending request but don't say what it permits.
+-- Require both a live request and its matching, reviewable approval card.
+local approvals = { command=true, permission=true, ["file-read"]=true,
+  ["file-change"]=true, ["mcp-elicitation"]=true }
+
+function Board.can_review(row)
+  return row.attention and not row.user_only and row.request_id ~= nil and approvals[row.request_kind]
+end
+
+local function matching(items, key, value, kind)
+  if not json.is_array(items) then return end
+  local found
+  for _, item in ipairs(items) do
+    if object(item) and item[key] == value and (not kind or item.type == kind) then
+      if found then return end
+      found = item
+    end
+  end
+  return found
+end
+
+function Board.approval(client, row)
+  if not Board.can_review(row) then return invalid("approval target") end
+  local p, err = projection(client, row.id)
+  if not p then return nil, err end
+  local req = matching(p.runtimeRequests, "id", row.request_id)
+  local card = matching(p.turnItems, "requestId", row.request_id, "approval_request")
+  if not req or req.status ~= "pending" or req.kind ~= row.request_kind
+      or not object(req.responseCapability) or req.responseCapability.type ~= "live"
+      or not card or card.requestKind ~= req.kind or (present(card.threadId) and card.threadId ~= row.id)
+      or (present(card.runId) and card.runId ~= row.run_id)
+      or present(card.pushHooks) or present(card.fullAccessOverride) then
+    return invalid("approval. Refresh or review in T3")
+  end
+  local parts = { "Permission: " .. req.kind }
+  if not label(card.prompt):find("%S") and not label(card.reason):find("%S") then
+    return invalid("approval prompt. Review in T3")
+  end
+  for _, key in ipairs({ "appName", "prompt", "reason" }) do
+    if present(card[key]) then
+      if type(card[key]) ~= "string" then return invalid("approval text") end
+      parts[#parts + 1] = card[key]
+    end
+  end
+  local choices = {}
+  if card.options == nil then
+    choices = { accept = true, decline = true }
+  elseif json.is_array(card.options) then
+    for _, option in ipairs(card.options) do
+      if object(option) and (option.decision == "accept" or option.decision == "decline")
+          and not present(option.scope) then
+        if type(option.label) ~= "string" or (option.warning ~= nil and type(option.warning) ~= "string") then
+          return invalid("approval option")
+        end
+        choices[option.decision] = true
+        parts[#parts + 1] = option.decision .. ": " .. option.label
+        if option.warning then parts[#parts + 1] = option.warning end
+      end
+    end
+  end
+  local text = table.concat(parts, "\n"):gsub("\r\n", "\n"):gsub("\t", "  ")
+  if not next(choices) or clean(text) ~= text then return invalid("approval. Review in T3") end
+  return { text = text, choices = choices }
 end
 
 function Board.error_message(err)
   if err.code == 401 then return "401  Check T3_ENVIRONMENT_TOKEN and reload Rex" end
-  if err.code == 403 then return "403  Token needs orchestration:read" end
+  if err.code == 403 then return "403  Check T3 token permissions" end
+  if err.code == "outcome_unknown" or err.code == "not_sent" then return err.message end
   if err.code == 404 then return "404  T3 resource unavailable" end
   if err.kind == "transport" then return "Can't reach T3. Check T3_HTTP_URL and curl" end
   return err.message

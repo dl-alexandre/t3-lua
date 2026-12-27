@@ -65,6 +65,9 @@ local function list(c, f)
     hints(f, {{"enter","apply"}, {"esc","cancel"}, {"ctrl+u","clear"}})
   elseif c.error and not current then
     hints(f, {{"r","retry"}, {"q","close"}, {"?","help"}})
+  elseif c.writable then
+    hints(f, {{"m","message"}, {"x","interrupt"}, {"p","approval"}, {"↵","open"},
+      {"s","status"}, {"i","input"}, {"?","help"}})
   elseif w < 76 then
     hints(f, {{"↵","open"}, {"?","help"}, {"/","search"}, {"r","refresh"}, {"q","close"}})
   else
@@ -120,7 +123,12 @@ local function messages(c, f)
   heading(f, c.thread.title, c.loading and "Updating…" or "Recent messages")
   local follow = c.top and "Paused · End to follow" or "Following"
   f:print(2, 2, dim(clip(c.name .. "  /  " .. c.thread.project .. "  ·  " .. follow, w - 2)))
-  hints(f, {{"esc","back"}, {"↑↓","scroll"}, {"pgup/dn","page"}, {"end","latest"}, {"r","refresh"}})
+  if c.writable then
+    hints(f, {{"esc","back"}, {"m","message"}, {"x","interrupt"}, {"p","approval"},
+      {"end","latest"}, {"?","help"}})
+  else
+    hints(f, {{"esc","back"}, {"↑↓","scroll"}, {"pgup/dn","page"}, {"end","latest"}, {"r","refresh"}})
+  end
   if not c.detail then return end
   if not c.lines or c.wrap_width ~= w then
     local lines = {}
@@ -147,11 +155,32 @@ local function messages(c, f)
   end
 end
 
+local function review(r, f)
+  local w, h = f.width, f.height
+  heading(f, r.op.title, "Review")
+  if r.width ~= w then
+    r.width, r.lines = w, text.wrap(r.op.details, w - 4)
+  end
+  r.page = h - 4
+  r.last = math.max(1, #r.lines - r.page + 1)
+  r.first = math.max(1, math.min(r.first, r.last))
+  for i = r.first, math.min(#r.lines, r.first + r.page - 1) do
+    f:print(3, 3 + i - r.first, r.lines[i])
+  end
+  if r.first < r.last then
+    hints(f, {{"↓","scroll to review"}, {"esc","cancel"}})
+  else
+    hints(f, {{"↵","confirm…"}, {"esc","cancel"}, {"↑","scroll"}})
+  end
+end
+
 function view.draw(c, f)
   if f.width < 30 or f.height < 7 then
+    if c.review then c.review.last = nil end
     f:print(1, 1, dim("T3 · enlarge pane"))
     return
   end
+  if c.review then return review(c.review, f) end
   if c.help then
     heading(f, "Default keys", "esc back")
     local keys = c.thread and {
@@ -165,6 +194,11 @@ function view.draw(c, f)
       "i           Needs input only", "e           Next environment",
       "Esc         Clear filters", "r           Refresh", "q           Close",
     }
+    if c.writable then
+      table.insert(keys, 1, "m           Compose message")
+      table.insert(keys, 2, "x           Interrupt current run")
+      table.insert(keys, 3, "p           Review approval")
+    end
     for i, line in ipairs(keys) do
       if i + 1 < f.height then f:print(2, i + 1, line) end
     end
@@ -175,6 +209,8 @@ function view.draw(c, f)
   if c.error then
     local stale = ((c.thread and c.detail) or (not c.thread and c.snapshot)) and "Stale · " or ""
     f:print(2, f.height - 1, red(clip(stale .. c.error .. "  ·  r retry", f.width - 2)))
+  elseif c.busy or c.notice then
+    f:print(2, f.height - 1, amber(clip(c.busy or c.notice, f.width - 2)))
   end
 end
 

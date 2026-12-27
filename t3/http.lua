@@ -1,9 +1,10 @@
 local json = require("t3.json")
 
 ---@class T3Error
----@field kind "configuration"|"transport"|"protocol"|"http"
+---@field kind "configuration"|"transport"|"protocol"|"http"|"rpc"
 ---@field message string
----@field code? integer
+---@field code? integer|"not_sent"|"outcome_unknown"
+---@field command_id? string
 ---@field details? any
 
 ---@class T3Response

@@ -332,4 +332,5 @@ test("1.0 palette opens recent messages only for the chosen thread", function()
 end)
 
 require("test.dashboard")(test)
+require("test.writes")(test)
 print(passed .. " tests passed")
