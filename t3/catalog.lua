@@ -1,4 +1,4 @@
--- T3.HTTP.Catalog, t3-elixir 0.6.4. Path parameters are positional in named calls.
+-- T3 Code 0.1.18, extending t3-elixir 0.6.4. Path parameters are positional.
 -- Each entry is { group, name, method, path, encoding }.
 ---@class T3Metadata
 ---@field descriptor T3Procedure
@@ -42,13 +42,30 @@
 ---@class T3PullRequests
 ---@field diff T3Procedure
 
+---@class T3Preview
+---@field open T3Procedure
+
 ---@class T3Voice
+---@field synthesis_models fun(client:T3HTTP, provider:string, opts?:T3Options): T3Response?, T3Error?
+---@field start_synthesis fun(client:T3HTTP, provider:string, opts?:T3Options): T3Response?, T3Error?
+---@field synthesis_timings T3Procedure
+---@field speak_math T3Procedure
+---@field prepare_synthesis_model T3Procedure
+---@field download_synthesis_model T3Procedure
+---@field cancel_synthesis_model T3Procedure
+---@field link_synthesis_models T3Procedure
+---@field remove_synthesis_model T3Procedure
 ---@field cloud_keys T3Procedure
 ---@field set_cloud_key fun(client:T3HTTP, provider:string, opts?:T3Options): T3Response?, T3Error?
+---@field start_open_router_sign_in T3Procedure
+---@field finish_open_router_sign_in T3Procedure
+---@field open_router_sign_in_status T3Procedure
+---@field open_router_callback T3Procedure
 ---@field cloud_models T3Procedure
 ---@field transcribe_cloud fun(client:T3HTTP, provider:string, opts?:T3Options): T3Response?, T3Error?
 ---@field status T3Procedure
 ---@field prepare_model T3Procedure
+---@field unload_model T3Procedure
 ---@field models T3Procedure
 ---@field download_model T3Procedure
 ---@field select_model T3Procedure
@@ -115,13 +132,28 @@ return {
   { "projects", "mutate", "POST", "/api/projects/mutate", "json" },
 
   { "pull_requests", "diff", "POST", "/api/pull-requests/diff", "json" },
+  { "preview", "open", "POST", "/api/preview/open", "json" },
 
+  { "voice", "synthesis_models", "GET", "/api/voice/synthesis/:provider/models", "none" },
+  { "voice", "start_synthesis", "POST", "/api/voice/synthesis/:provider/stream", "json" },
+  { "voice", "synthesis_timings", "POST", "/api/voice/synthesis/timings", "json" },
+  { "voice", "speak_math", "POST", "/api/voice/synthesis/math", "json" },
+  { "voice", "prepare_synthesis_model", "POST", "/api/voice/synthesis/local/prepare", "json" },
+  { "voice", "download_synthesis_model", "POST", "/api/voice/synthesis/local/models/download", "json" },
+  { "voice", "cancel_synthesis_model", "POST", "/api/voice/synthesis/local/models/cancel", "json" },
+  { "voice", "link_synthesis_models", "POST", "/api/voice/synthesis/local/models/link", "json" },
+  { "voice", "remove_synthesis_model", "POST", "/api/voice/synthesis/local/models/remove", "json" },
   { "voice", "cloud_keys", "GET", "/api/voice/cloud/keys", "none" },
   { "voice", "set_cloud_key", "POST", "/api/voice/cloud/:provider/key", "json" },
+  { "voice", "start_open_router_sign_in", "POST", "/api/voice/cloud/openrouter/sign-in", "json" },
+  { "voice", "finish_open_router_sign_in", "POST", "/api/voice/cloud/openrouter/sign-in/code", "json" },
+  { "voice", "open_router_sign_in_status", "POST", "/api/voice/cloud/openrouter/sign-in/status", "json" },
+  { "voice", "open_router_callback", "GET", "/api/voice/cloud/openrouter/callback", "none" },
   { "voice", "cloud_models", "GET", "/api/voice/cloud/openrouter/models", "none" },
   { "voice", "transcribe_cloud", "POST", "/api/voice/cloud/:provider/transcribe", "body" },
   { "voice", "status", "GET", "/api/voice/status", "none" },
   { "voice", "prepare_model", "POST", "/api/voice/models/prepare", "none" },
+  { "voice", "unload_model", "POST", "/api/voice/models/unload", "none" },
   { "voice", "models", "GET", "/api/voice/models", "none" },
   { "voice", "download_model", "POST", "/api/voice/models/download", "json" },
   { "voice", "select_model", "POST", "/api/voice/models/select", "json" },

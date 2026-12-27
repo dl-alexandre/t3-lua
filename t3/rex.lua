@@ -32,24 +32,30 @@ local function command(req)
   end
   return argv, {
     stdin = table.concat(config, "\n") .. "\n", text = false,
-    timeout = seconds + 1, env = { T3_ENVIRONMENT_TOKEN = false },
+    timeout = seconds + 1, env = { T3_ENVIRONMENT_TOKEN = false, T3_BOARD_CONFIG = false },
   }
 end
 
 local function response(result, reason)
   if not result then return nil, reason end
-  if result.code == 63 then return { too_large = true } end
+  -- curl writes its final status even on a size cutoff or partial transfer.
+  local body, status, text = (result.stdout or ""):match("^(.*)\n(%d%d%d)\n(.*)$")
+  status = tonumber(status)
+  if result.code == 63 then return { too_large = true, status = status } end
   if not result.ok then
+    if status == 401 or status == 403 then return { status = status } end
     return nil, { exit_code = result.code, timed_out = result.timed_out or result.code == 28 }
   end
   -- header_json keeps repeated headers and describes only the final response.
-  local body, status, text = result.stdout:match("^(.*)\n(%d%d%d)\n(.*)$")
   local headers = text and json.decode(text)
-  if type(headers) ~= "table" then return nil, "invalid curl output (need curl 7.83+)" end
+  if type(headers) ~= "table" then
+    if status == 401 or status == 403 then return { status = status } end
+    return nil, "invalid curl output (need curl 7.83+)"
+  end
   for key, values in pairs(headers) do
     if #values == 1 then headers[key] = values[1] end
   end
-  return { status = tonumber(status), body = body, headers = headers }
+  return { status = status, body = body, headers = headers }
 end
 
 -- During an action Rex suspends this invocation while servicing other keys.

@@ -1,6 +1,7 @@
 -- Read-only projections for the Rex block and the Command Palette.
 local HTTP = require("t3.http")
 local json = require("t3.json")
+local Thread = require("t3.thread")
 local Board = {}
 
 local function invalid(what)
@@ -34,26 +35,52 @@ local function present(value)
   return value ~= nil and value ~= json.null
 end
 
-local statuses = {
-  preparing = "Starting", queued = "Queued", starting = "Starting", running = "Running",
-  waiting = "Waiting", completed = "Done", interrupted = "Stopped", failed = "Failed",
-  cancelled = "Cancelled", rolled_back = "Reverted", idle = "Idle",
-}
+Board.filters = { "All", "Running", "Waiting", "Failed", "Completed" }
+local starting = { preparing = "Starting", queued = "Queued", starting = "Starting", running = "Running" }
+local other = { interrupted = "Stopped", cancelled = "Cancelled", rolled_back = "Reverted", idle = "Idle" }
+
+local function classify(f)
+  local run = f.activity_run_status
+  if not starting[run] and run ~= "waiting" then run = f.run_status end
+  if f.waiting_for_user then return "Request", "Waiting" end
+  if f.blocking_request or run == "waiting" then return "Waiting", "Waiting" end
+  if starting[run] then return starting[run], "Running" end
+  if run == "failed" then return "Failed", "Failed" end
+  if f.completion_held or (f.running_subagent_count or 0) > 0 then return "Background", "Running" end
+  if run == "completed" then
+    if f.settled and f.completion_held == false then return "Done", "Completed" end
+    return "Run ended", "Completed"
+  end
+  return other[run] or "Unknown"
+end
+
+function Board.indicators(row)
+  local items = {}
+  local agents, tasks = row.agents or 0, row.tasks or 0
+  if agents > 0 then items[#items + 1] = agents .. (agents == 1 and " agent" or " agents") end
+  if tasks > 0 then items[#items + 1] = tasks .. (tasks == 1 and " task" or " tasks") end
+  if row.attention then
+    items[#items + 1] = row.request_kind == "user_input" and "Question" or "Input needed"
+  elseif row.pending then
+    items[#items + 1] = "Request"
+  end
+  return table.concat(items, " · ")
+end
 
 local function summarize(thread, project)
-  local request = thread.pendingRuntimeRequest
-  local pending = object(request) or (type(thread.pendingRequestCount) == "number"
-    and thread.pendingRequestCount > 0)
-  local active = thread.activityRunStatus
-  local status = statuses[active] or statuses[thread.status] or "Unknown"
+  local facts = Thread.status(thread)
+  local status, category = classify(facts)
   local latest = thread.latestVisibleMessage
   local title = label(thread.title)
   return {
     id = thread.id, project_id = thread.projectId, project = project or "Other",
     title = title ~= "" and title or "Untitled thread",
-    status = pending and "Request" or status, pending = pending,
+    status = status, category = category, pending = facts.request.pending == true,
+    attention = facts.waiting_for_user == true, request_kind = facts.request.kind,
+    agents = facts.running_subagent_count, tasks = facts.pending_background_tasks,
+    settled = facts.settled, completion_held = facts.completion_held,
     preview = object(latest) and label(latest.text) or "",
-    updated = timestamp(thread.updatedAt),
+    updated = facts.updated,
   }
 end
 
@@ -74,7 +101,7 @@ function Board.snapshot(client)
   for _, t in ipairs(body.threads) do
     if not object(t) or not identifier(t.id) or seen[t.id] then return invalid("thread") end
     seen[t.id] = true
-    if not present(t.archivedAt) and not present(t.deletedAt) then
+    if t.location ~= "archive" and not present(t.archivedAt) and not present(t.deletedAt) then
       rows[#rows + 1] = summarize(t, names[t.projectId])
     end
   end
@@ -86,14 +113,21 @@ function Board.snapshot(client)
     if a.updated == b.updated then return a.id < b.id end
     return a.updated > b.updated
   end)
-  return { projects = projects, rows = rows }
+  local counts = { Running = 0, Waiting = 0, Failed = 0, Completed = 0, attention = 0 }
+  for _, row in ipairs(rows) do
+    if row.category then counts[row.category] = counts[row.category] + 1 end
+    if row.attention then counts.attention = counts.attention + 1 end
+  end
+  return { projects = projects, rows = rows, counts = counts }
 end
 
-function Board.filter(snapshot, project, search, pending, selected)
+function Board.filter(snapshot, project, search, pending, selected, category, attention)
   local matches, index = {}, 1
   local needle = search:lower()
   for _, row in ipairs(snapshot.rows) do
     if (not project or row.project_id == project) and (not pending or row.pending)
+        and (not category or category == "All" or row.category == category)
+        and (not attention or row.attention)
         and (needle == "" or row.title:lower():find(needle, 1, true)
           or row.project:lower():find(needle, 1, true)) then
       matches[#matches + 1] = row

@@ -61,6 +61,8 @@ def main():
         assert json.loads(rex(*action, "t3_projects")) == {
             "count": 1, "projects": [{"id": "p1", "title": "Notes"}]
         }
+        assert json.loads(rex(*action, "t3_status"))["Running"] == 1
+        assert json.loads(rex(*action, "t3_attention"))["count"] == 0
         if not report.get("plugins"):
             assert json.loads(rex(*action, "t3_board")) == {
                 "count": 1, "threads": [{"id": "t1", "title": "Outline", "subtitle": "Notes", "detail": "Running"}]

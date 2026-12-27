@@ -49,6 +49,7 @@ local json = require("t3.json")
 ---@field Orchestration T3Orchestration
 ---@field Projects T3Projects
 ---@field PullRequests T3PullRequests
+---@field Preview T3Preview
 ---@field Voice T3Voice
 ---@field Connect T3Connect
 ---@field PeerLink T3PeerLink
@@ -234,23 +235,31 @@ end
 ---@return T3Response?, T3Error?
 function HTTP.finish(req, raw, reason)
   if not raw then return failure("transport", "T3 HTTP request failed", reason) end
+  -- Preserve a known denial even when a proxy truncated the response. A board
+  -- must discard cached data before a malformed error body can obscure it.
+  local function invalid(message, details)
+    if type(raw) == "table" and (raw.status == 401 or raw.status == 403) then
+      return failure("http", "T3 HTTP " .. raw.status, { status = raw.status, headers = {} }, raw.status)
+    end
+    return failure("protocol", message, details)
+  end
   if type(raw) == "table" and raw.too_large then
-    return failure("protocol", "HTTP response exceeded max_body_bytes")
+    return invalid("HTTP response exceeded max_body_bytes")
   end
   if type(raw) ~= "table" or type(raw.status) ~= "number" or raw.status % 1 ~= 0
       or raw.status < 100 or raw.status > 599
       or (raw.body ~= nil and type(raw.body) ~= "string")
       or (raw.headers ~= nil and type(raw.headers) ~= "table") then
-    return failure("protocol", "invalid HTTP response")
+    return invalid("invalid HTTP response")
   end
   local body, headers = raw.body, raw.headers or {}
   if body and req.method ~= "HEAD" and #body > req.max_body_bytes then
-    return failure("protocol", "HTTP response exceeded max_body_bytes")
+    return invalid("HTTP response exceeded max_body_bytes")
   end
   if body == "" or req.method == "HEAD" then body = nil end
   if body and (req.decode == "json" or (req.decode == "auto" and is_json(headers))) then
     local decoded, err = json.decode(body)
-    if err then return failure("protocol", "invalid HTTP JSON response", err) end
+    if err then return invalid("invalid HTTP JSON response", err) end
     body = decoded
   end
   local response = { status = raw.status, headers = headers, body = body }
@@ -328,7 +337,7 @@ end
 local namespaces = {
   metadata = "Metadata", auth = "Auth", oauth = "OAuth", orchestration = "Orchestration",
   projects = "Projects", pull_requests = "PullRequests", voice = "Voice", connect = "Connect",
-  peer_link = "PeerLink", webhooks = "Webhooks",
+  peer_link = "PeerLink", webhooks = "Webhooks", preview = "Preview",
 }
 for _, row in ipairs(require("t3.catalog")) do
   local group, name, method, path, encoding = unpack(row)

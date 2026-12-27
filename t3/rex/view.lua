@@ -1,3 +1,4 @@
+local Board = require("t3.board")
 local view = {}
 local text, style = rex.text, rex.tui.style
 local badge = style { fg = "#14263A", bg = "#8ED7F7", bold = true }
@@ -8,7 +9,7 @@ local red = style { fg = "#E77778", bold = true }
 local green = style { fg = "#4FBDA0" }
 local selected = style { fg = "#E3F1FF", bg = "#243D55", bold = true }
 local colors = { Request = amber, Waiting = amber, Running = blue, Starting = blue,
-  Failed = red, Done = green }
+  Failed = red, Done = green, Background = blue, ["Run ended"] = green }
 
 local function clip(value, width)
   return text.truncate(value, math.max(1, width), "…")
@@ -44,13 +45,21 @@ local function list(c, f)
     end
   end
   local count = current and (c.index .. " / " .. #c.rows) or "0 threads"
-  heading(f, "Threads", c.loading and "Updating…" or count)
+  heading(f, "Threads · " .. c.name, c.loading and "Updating…" or count)
   local filter = project .. (c.pending and "  ·  Requests" or "")
+  if c.attention then filter = "Needs input  ·  " .. filter end
+  if c.category ~= "All" then filter = c.category .. "  ·  " .. filter end
   if c.editing then
     f:print(2, 2, blue(clip("/ " .. c.query .. "▏", w - 2)))
   else
     if c.query ~= "" then filter = filter .. "  ·  /" .. c.query end
     f:print(2, 2, dim(clip(filter, w - 2)))
+  end
+  if c.snapshot and w >= 60 then
+    local n = c.snapshot.counts
+    local summary = string.format("Input %d   Running %d   Waiting %d   Failed %d   Completed %d",
+      n.attention, n.Running, n.Waiting, n.Failed, n.Completed)
+    f:print(2, 3, dim(clip(summary, w - 2)))
   end
   if c.editing then
     hints(f, {{"enter","apply"}, {"esc","cancel"}, {"ctrl+u","clear"}})
@@ -59,8 +68,8 @@ local function list(c, f)
   elseif w < 76 then
     hints(f, {{"↵","open"}, {"?","help"}, {"/","search"}, {"r","refresh"}, {"q","close"}})
   else
-    hints(f, {{"↑↓","move"}, {"↵","open"}, {"/","search"}, {"tab","project"},
-      {"a","requests"}, {"r","refresh"}, {"?","help"}, {"q","close"}})
+    hints(f, {{"↵","open"}, {"s","status"}, {"i","input"}, {"/","search"},
+      {"tab","project"}, {"e","env"}, {"?","help"}, {"q","close"}})
   end
   if not current then
     if not c.error then
@@ -95,7 +104,9 @@ local function list(c, f)
     local row = c.rows[offset + i]
     if not row then break end
     local when = row.updated ~= "" and (row.updated:sub(6,10) .. " " .. row.updated:sub(12,16)) or ""
-    line(4 + i, row.status, row.project, row.title, when, row == current, colors[row.status] or dim)
+    local indicators = Board.indicators(row)
+    local title = indicators ~= "" and (indicators .. "  ·  " .. row.title) or row.title
+    line(4 + i, row.status, row.project, title, when, row == current, colors[row.status] or dim)
   end
   if preview then
     f:print(2, h - 4, dim(string.rep("─", w - 2)))
@@ -107,7 +118,8 @@ end
 local function messages(c, f)
   local w, h = f.width, f.height
   heading(f, c.thread.title, c.loading and "Updating…" or "Recent messages")
-  f:print(2, 2, dim(clip(c.thread.project, w - 2)))
+  local follow = c.top and "Paused · End to follow" or "Following"
+  f:print(2, 2, dim(clip(c.name .. "  /  " .. c.thread.project .. "  ·  " .. follow, w - 2)))
   hints(f, {{"esc","back"}, {"↑↓","scroll"}, {"pgup/dn","page"}, {"end","latest"}, {"r","refresh"}})
   if not c.detail then return end
   if not c.lines or c.wrap_width ~= w then
@@ -141,13 +153,16 @@ function view.draw(c, f)
     return
   end
   if c.help then
-    heading(f, "Keys", "esc back")
+    heading(f, "Default keys", "esc back")
     local keys = c.thread and {
       "↑↓ or j/k   Scroll", "PgUp/PgDn   Scroll a page", "Home/End    First/latest",
+      "End         Follow new messages", "e           Next environment",
       "r           Refresh", "Esc         Threads", "q           Close",
     } or {
       "↑↓ or j/k   Move", "Enter       Read messages", "/           Search",
       "Tab         Next project", "Shift+Tab   Previous project", "a           Requests only",
+      "s           All / Running / Waiting / Failed / Completed",
+      "i           Needs input only", "e           Next environment",
       "Esc         Clear filters", "r           Refresh", "q           Close",
     }
     for i, line in ipairs(keys) do

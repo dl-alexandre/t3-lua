@@ -50,7 +50,7 @@ test("all named procedures match generic dispatch and encode positional segments
   local groups = {
     metadata = HTTP.Metadata, auth = HTTP.Auth, oauth = HTTP.OAuth, projects = HTTP.Projects,
     orchestration = HTTP.Orchestration, pull_requests = HTTP.PullRequests, voice = HTTP.Voice,
-    connect = HTTP.Connect, peer_link = HTTP.PeerLink, webhooks = HTTP.Webhooks,
+    connect = HTTP.Connect, peer_link = HTTP.PeerLink, webhooks = HTTP.Webhooks, preview = HTTP.Preview,
   }
   local seen = {}
   for _, spec in ipairs(HTTP.endpoints()) do
@@ -68,6 +68,19 @@ test("all named procedures match generic dispatch and encode positional segments
     if spec.encoding == "json" then assert(named.body == "{}") end
     if spec.encoding == "form" then assert(named.body == "") end
   end
+end)
+
+test("preview and speech endpoints encode payloads and preserve stream bytes", function()
+  assert(HTTP.Preview.open(client, { json = { threadId = "a", url = "https://example.test" } }))
+  assert(request.url == origin .. "/api/preview/open" and json.decode(request.body).threadId == "a")
+  raw = { status = 200, body = "\0audio", headers = { ["Content-Type"] = "audio/mpeg" } }
+  local response = assert(HTTP.Voice.start_synthesis(client, "a/b", { json = { text = "hello" } }))
+  assert(request.url == origin .. "/api/voice/synthesis/a%2Fb/stream" and response.body == "\0audio")
+  assert(HTTP.Voice.open_router_callback(client, { query = { code = "a+b" } }))
+  assert(request.url == origin .. "/api/voice/cloud/openrouter/callback?code=a%2Bb")
+  assert(HTTP.Voice.unload_model(client))
+  assert(request.method == "POST" and not request.body)
+  raw = nil
 end)
 
 test("escapes path and query and signs only the request to this origin", function()
@@ -133,6 +146,24 @@ test("preserves HTTP error details and validates environment IDs", function()
   raw.body = '{"environmentId":"env-1"}'
   assert(HTTP.Metadata.environment_id(public) == "env-1")
   raw = nil
+end)
+
+test("authorization failures survive bad JSON and early size cutoffs", function()
+  local req = assert(client:prepare("projects_snapshot", { max_body_bytes = 2 }))
+  for _, status in ipairs({401, 403}) do
+    for _, body in ipairs({"[", "large"}) do
+      local err = failed("http", HTTP.finish(req, {
+        status = status, body = body, headers = { ["content-type"] = "application/json" },
+      }))
+      assert(err.code == status and err.details.status == status and not err.details.body)
+    end
+    rex = { exec = function()
+      return { code = 63, ok = false, stdout = "\n" .. status .. "\n{}" }
+    end }
+    local denied = failed("http", HTTP.finish(req, require("t3.rex").transport(req)))
+    assert(denied.code == status)
+    rex = nil
+  end
 end)
 
 test("honors decode mode, empty bodies, deadlines and byte limits", function()
@@ -300,4 +331,5 @@ test("1.0 palette opens recent messages only for the chosen thread", function()
   raw, rex = nil, nil
 end)
 
+require("test.dashboard")(test)
 print(passed .. " tests passed")

@@ -1,11 +1,13 @@
-# t3-lua
+# t3-lua 0.2.0
 
-Pure Lua 5.1 for all 59 environment HTTP routes in
-[t3-elixir 0.6.4](https://github.com/dl-alexandre/t3-elixir/tree/v0.6.4/lib/t3/http).
+Pure Lua 5.1 for all 74 [T3 Code 0.1.18 environment HTTP routes](https://github.com/pingdotgg/t3code/blob/v0.1.18/packages/contracts/src/environmentHttp.ts).
+The catalog extends [t3-elixir 0.6.4](https://github.com/dl-alexandre/t3-elixir/tree/v0.6.4/lib/t3/http)
+with `HTTP.Preview.open` and 14 voice procedures for synthesis, OpenRouter sign-in and model unloading.
 The optional [Rex thread board](#rex-thread-board) uses two read-only HTTP
 procedures. The core requires neither Rex nor an MCP or WebSocket session.
 
-- `t3.lua` exports `HTTP` and `json`. `t3/board.lua` projects T3 responses into threads and messages.
+- `t3.lua` exports `VERSION`, `HTTP`, `Thread` and `json`. `t3/board.lua` projects T3 responses into threads and messages.
+- `t3/thread.lua` exposes `Thread.status(shell_row)`. Missing lifecycle flags are `nil`. Compare explicitly with `true` and `false`.
 - `t3/rex.lua` and `t3/rex/` contain the Rex transport, actions and native block.
 - `t3/http.lua` handles requests, auth and responses. `t3/catalog.lua` holds routes and LuaLS signatures.
 - `t3/json.lua` preserves nulls and arrays. Use `json.null` and `json.array()` for null and an empty array.
@@ -22,6 +24,8 @@ rex do ./smoke.lua
 rex config check ./init.lua
 rex do ./init.lua --action t3_environment_id
 rex do ./init.lua --action t3_projects
+rex do ./init.lua --action t3_status
+rex do ./init.lua --action t3_attention
 ```
 
 For persistent actions, copy `t3/` and `t3.lua` beside `~/.config/rex/init.lua`.
@@ -48,7 +52,8 @@ The adapter sends URLs, headers and bodies through curl's stdin. Use another tra
 After reloading, press **Cmd+Shift+B**, choose **Open T3 Thread Board** in
 the Command Palette, or run `rex do t3_board` in a Rex terminal.
 
-- **Native block** · Tested on [Rex Server 1.1.0-preview.2](https://www.superlogical.com/rex/changelog?platform=server).
+- **Native block** · Use [Rex Server 1.1.0-preview.4](https://www.superlogical.com/rex/changelog?platform=server)
+  for rebindable actions and saved preferences.
   The action opens a window. For a split, run
   `rex block new io.github.dl-alexandre.t3.board`. Check `rex block types` for this
   flavor on the running server. The Lua plugin API is experimental.
@@ -58,15 +63,29 @@ the Command Palette, or run `rex do t3_board` in a Rex terminal.
   `rex do ./init.lua --action t3_board` on 1.0.1.
 - **Opt out** · Omit `board = true` and its keybinding to keep only the original actions.
 
-The native block reads the shell on launch and every 15 seconds while browsing.
-It keeps your selection by thread ID and excludes archived and deleted threads.
-Enter fetches a bounded snapshot of the selected conversation. Only recent user
-and assistant messages appear. No messages, approvals or commands are sent to T3.
+On either version, **Filter T3 Threads by Status** opens a picker and
+**Show T3 Threads Needing Input** lists blocking questions and approvals.
+From the CLI, `rex do t3_status` returns counts and `rex do t3_attention` returns
+matching summaries for the default environment.
+
+The block refreshes the thread list every 15 seconds, excludes archived and
+deleted threads, and keeps the selected ID. The totals cover the whole environment
+even when you filter the list. A completed run held open by a subagent or awaited
+task appears as **Background**. **Done** requires confirmed settlement and no
+completion hold. **Run ended** means the run completed without that confirmation.
+Agent and task counts can overlap. The attention queue excludes nonblocking questions.
+
+Enter opens recent user and assistant messages. The block refreshes this bounded
+snapshot every five seconds at the bottom. Scroll up to pause and press End to
+follow again. The board never sends messages, approvals or commands to T3.
 
 | Keys | Action |
 | --- | --- |
 | ↑ ↓ or j k | Move or scroll |
 | Tab / Shift+Tab | Cycle projects |
+| e | Switch to the next configured environment |
+| s | Cycle All, Running, Waiting, Failed and Completed |
+| i | Toggle the attention queue |
 | / | Search project and thread titles, then Enter to apply |
 | a | Toggle threads with pending requests |
 | Enter | Open recent messages |
@@ -75,11 +94,46 @@ and assistant messages appear. No messages, approvals or commands are sent to T3
 | r | Refresh the current view |
 | ? / q | Show key help or close the block |
 
-The plugin runs on the Rex server. Its process receives the origin and token
-through its environment. Keep tokens out of block options and source files.
-The block holds rows and messages in memory. Transient failures mark the last
-snapshot stale. A 401 or 403 clears it and pauses polling. Update the token in
-the server's environment and reload the configuration to resume.
+Rex saves the active environment name, project and thread IDs, open view,
+filters and applied search text per block. It restores a conversation only if
+the same thread still matches. Keep sensitive text out of searches. Messages,
+rows and credentials stay out of saved state. Transient failures mark cached
+data stale. A 401 or 403 clears both views and pauses polling even if the error
+body is malformed. Update the server's credentials and reload the configuration.
+
+### Environments and automation
+
+For more than one server, add the following fields inside `setup { ... }`.
+Each additional environment requires its own name and origin. Supply credentials
+separately for each. The picker asks which environment to open. The native
+block clears the old view before switching and ignores late replies.
+
+```lua
+name = "Local",
+environments = {
+  { name = "Lab", base_url = os.getenv("T3_LAB_URL"), token = os.getenv("T3_LAB_TOKEN") },
+},
+```
+
+The plugin receives this configuration through its process environment.
+Keep tokens out of source files, block options and action arguments.
+The help panel lists default keys. To replace a default in preview.4, add
+these lines after setup in `init.lua`.
+
+```lua
+rex.unbind("i", "io.github.dl-alexandre.t3.toggle_attention")
+rex.bind("z", "io.github.dl-alexandre.t3.toggle_attention")
+```
+
+Use `rex block inspect "$BLOCK" --json` to see the available methods and keys.
+
+```sh
+rex block call -b "$BLOCK" info
+rex block call -b "$BLOCK" search '{"query":"release"}'
+rex block call -b "$BLOCK" next_status
+rex block call -b "$BLOCK" open_thread
+rex block call -b "$BLOCK" refresh
+```
 
 ## Rex event scripts
 
@@ -126,14 +180,16 @@ and a per-request `dpop` proof header.
 
 Return `{ status = 200, headers = { ["content-type"] = "application/json" }, body = bytes }`
 for any HTTP status, `nil, reason` for transport failures or `{ too_large = true }`
-on early cutoff. If your transport yields to its host, pass `transport_yields = true`
+on early cutoff. Include `status` on cutoff when known so the board can handle
+denials. If your transport yields to its host, pass `transport_yields = true`
 to `HTTP.new` and return errors explicitly. Lua 5.1 cannot yield inside `pcall`.
 For async I/O use `client:prepare(id, opts)` and
 `HTTP.finish(request, raw, reason)`. Custom event transports pass a sixth
 argument to `adapter.on`, a function `start(request, done)` calling `done(response, err)` after normalization.
 
 Success preserves status and headers and decodes JSON and +json bodies.
-Use `decode = "binary"` or `"json"` to override. Failures return `nil, err` with
+Use `decode = "binary"` or `"json"` to override. Binary responses, including
+`HTTP.Voice.start_synthesis`, are buffered up to the byte limit. Failures return `nil, err` with
 `kind`, `message`, optional `code` and `details`. For HTTP errors, `code` is the status
 and `details` is the response. Keep request data, headers and error details private.
 
@@ -148,8 +204,11 @@ Register new groups in `t3/http.lua`.
 
 ## Tests
 
-Run `lua5.1 test/run.lua` for offline tests and `python3 test/integration.py` for
-Rex and curl against a temporary loopback fixture. Set `LUA=lua5.1` to include LuaSocket.
+Run `lua5.1 test/run.lua` and `luajit test/run.lua` for offline tests.
+`python3 test/contract.py` compares the catalog with the pinned upstream release.
+Pass a local T3 Code source checkout as its first argument for offline use.
+With a Rex server running, use `python3 test/integration.py` to exercise Rex and
+curl against a temporary loopback fixture. Set `LUA=lua5.1` to include LuaSocket.
 With the preview CLI on PATH, `python3 test/board_integration.py --show` starts
-a temporary isolated Rex server and prints actual block captures. Add `--poll`
-to exercise automatic refresh. This test leaves your sessions and config untouched.
+a temporary isolated Rex server and prints actual block captures. Add `--poll --native-keys`
+to require preview.4 key support and exercise live refresh. The test uses its own sessions and config.

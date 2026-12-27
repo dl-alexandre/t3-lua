@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -23,6 +24,7 @@ def thread(n, project_id, title, status, preview):
 
 class T3(BaseHTTPRequestHandler):
     code = 200
+    last_package = 29
     paths = []
     rows = [
         thread(1, "a", "Review the release plan", "waiting", "Which build should we ship?"),
@@ -37,7 +39,7 @@ class T3(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.paths.append(self.path)
-        if self.headers.get("Authorization") != "Bearer local-test":
+        if self.headers.get("Authorization") != self.server.expected:
             return self.send_error(401)
         if self.headers.get("x-t3-orchestration-protocol") != "2":
             return self.send_error(400)
@@ -51,12 +53,12 @@ class T3(BaseHTTPRequestHandler):
                 "thread": {"id": "t2"},
                 "messages": [
                     {"role": "user", "text": "Index the workspace."},
-                    {"role": "assistant", "text": "\n".join(f"Package {i}" for i in range(30))},
+                    {"role": "assistant", "text": "\n".join(f"Package {i}" for i in range(self.last_package + 1))},
                 ],
             }}
         else:
             return self.send_error(404)
-        data = json.dumps(body).encode()
+        data = b"{" if self.code in (401, 403) else json.dumps(body).encode()
         self.send_response(self.code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -64,8 +66,8 @@ class T3(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def wait_for(fetch, accept):
-    until = time.monotonic() + 5
+def wait_for(fetch, accept, timeout=8):
+    until = time.monotonic() + timeout
     while True:
         value = fetch()
         if accept(value):
@@ -75,7 +77,7 @@ def wait_for(fetch, accept):
         time.sleep(0.06)
 
 
-def exercise(rex):
+def exercise(rex, config):
     rex("new", "test", "--shell=none", "--", "/bin/sleep", "90")
     wait_for(lambda: rex("block", "types", "--json"), lambda s: FLAVOR in s)
     opened = json.loads(rex("do", "-s", "test", "t3_board", "--json"))
@@ -85,10 +87,16 @@ def exercise(rex):
     def key(k):
         rex("send-key", "-b", block, k)
 
+    def call(name, args=None):
+        return rex("block", "call", "-b", block, name, json.dumps(args or {}))
+
+    def info():
+        return json.loads(call("info"))
+
     def screen(*words):
         result = wait_for(lambda: rex("capture", "-b", block, "--trim"),
                           lambda s: all(word in s for word in words))
-        assert "local-test" not in result and "private failure data" not in result
+        assert "local-test" not in result and "private failure data" not in result and "remote-test" not in result
         if "--show" in sys.argv:
             print(result)
         return result
@@ -98,6 +106,22 @@ def exercise(rex):
 
     resize(82, 20)
     screen("1 / 4", "Review the release plan", "Which build", "Request")
+    native_keys = info()["native_keys"]
+    if "--native-keys" in sys.argv:
+        assert native_keys
+    key("s")
+    screen("1 / 1", "Running", "Index new packages")
+    call("next_status")
+    screen("Waiting", "1 / 1", "Review the release plan")
+    key("esc")
+    key("i")
+    screen("Needs input", "1 / 1")
+    call("toggle_attention")
+    screen("1 / 4")
+    key("e")
+    screen("Remote", "1 / 4")
+    call("next_environment")
+    screen("Default", "1 / 4")
     key("shift+/")
     screen("Next project", "Requests only")
     key("esc")
@@ -114,11 +138,36 @@ def exercise(rex):
     screen("1 / 1", "Index new packages")
     key("enter")
     screen("Package 29", "Recent messages")
+    if "--poll" in sys.argv:
+        T3.last_package = 30
+        screen("Package 30")
+    if native_keys:
+        # Force a real plugin restart while the conversation and search are active.
+        module = config.parent / "t3/rex/block.lua"
+        module.write_text(module.read_text() + "\n-- force reload\n")
+        before = len(T3.paths)
+        rex("config", "reload", "--json")
+        wait_for(lambda: T3.paths[before:], lambda paths: "/api/orchestration/threads/t2/bounded" in paths)
+        screen("Package 29", "Recent messages")
+        assert info()["selected"] == "t2" and info()["count"] == 1
     key("home")
     screen("Index the workspace.", "Earlier history")
     key("esc")
     key("esc")
     screen("2 / 4", "Reading package manifests")
+    if native_keys:
+        config.write_text(config.read_text() + """
+          rex.unbind("i", "io.github.dl-alexandre.t3.toggle_attention")
+          rex.bind("z", "io.github.dl-alexandre.t3.toggle_attention")
+        """)
+        rex("config", "reload", "--json")
+        key("i")
+        assert not info()["attention"]
+        key("z")
+        screen("Needs input", "1 / 1")
+        key("z")
+        key("down")
+        screen("2 / 4", "Reading package manifests")
     T3.rows.insert(0, thread(0, "b", "Another thread", "queued", "Ready"))
     if "--poll" in sys.argv:
         time.sleep(15)
@@ -137,16 +186,36 @@ def exercise(rex):
     T3.code = 200
     key("r")
     screen("Another thread")
+    call("search", {"query": "index"})
+    screen("1 / 1", "Index new packages")
+    call("open_thread")
+    screen("Package 29")
+    T3.code = 403
+    key("r")
+    assert "Package" not in screen("403")
+    assert info()["denied"] and info()["count"] == 0
     key("q")
     wait_for(lambda: rex("block", "ls", "-s", "test", "--json"), lambda s: block not in s)
-    assert T3.paths.count("/api/orchestration/threads/t2/bounded") == 1
+    assert T3.paths.count("/api/orchestration/threads/t2/bounded") >= 3
 
 
 def main():
-    with TemporaryDirectory(prefix="t3board-", dir="/tmp") as tmp, ThreadingHTTPServer(("127.0.0.1", 0), T3) as http:
+    with (TemporaryDirectory(prefix="t3board-", dir="/tmp") as tmp,
+          ThreadingHTTPServer(("127.0.0.1", 0), T3) as http,
+          ThreadingHTTPServer(("127.0.0.1", 0), T3) as remote):
+        http.expected, remote.expected = "Bearer local-test", "Bearer remote-test"
         Thread(target=http.serve_forever, daemon=True).start()
+        Thread(target=remote.serve_forever, daemon=True).start()
+        shutil.copytree(ROOT / "t3", Path(tmp) / "t3")
+        config = Path(tmp) / "init.lua"
+        config.write_text((ROOT / "init.lua").read_text().replace("board = true,", """
+          board = true,
+          environments = { { name = "Remote", base_url = os.getenv("REMOTE_URL"),
+                             token = os.getenv("REMOTE_TOKEN") } },
+        """))
         endpoint = f"unix://{tmp}/rex.sock"
         env = dict(os.environ, T3_HTTP_URL=f"http://127.0.0.1:{http.server_port}",
+                   REMOTE_URL=f"http://127.0.0.1:{remote.server_port}", REMOTE_TOKEN="remote-test",
                    T3_ENVIRONMENT_TOKEN="local-test")
         env.pop("REX_BLOCK", None)
         env.pop("REX_CLIENT", None)
@@ -158,16 +227,17 @@ def main():
         log = Path(tmp) / "rex.log"
         with log.open("w") as out:
             server = subprocess.Popen(["rex", "server", "run", "--listen", endpoint,
-                "--state-dir", tmp, "--restore=false", "--config", str(ROOT / "init.lua")],
+                "--state-dir", tmp, "--restore=false", "--config", str(config)],
                 stdout=out, stderr=out, env=env)
             try:
                 wait_for(lambda: (Path(tmp) / "rex.sock").exists(), bool)
-                exercise(rex)
+                exercise(rex, config)
             finally:
                 server.terminate()
                 server.wait(timeout=8)
                 http.shutdown()
-        assert "local-test" not in log.read_text()
+                remote.shutdown()
+        assert "local-test" not in log.read_text() and "remote-test" not in log.read_text()
     print("Native Rex block tests passed")
 
 

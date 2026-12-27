@@ -1,0 +1,39 @@
+name: Lua client
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        lua: [lua5.1, luajit]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install interpreter
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.lua }}
+      - name: Test client and dashboard
+        run: ${{ matrix.lua }} test/run.lua
+      - name: Check endpoint compatibility with T3 Code
+        if: matrix.lua == 'lua5.1'
+        run: python3 test/contract.py
+
+  rex:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rex Server 1.1.0-preview.4 for this job
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o rex.tar.gz https://blob.superlogical.com/download/rex/preview/7d21151e83b8e4add3ca8c690a676058c9d47a90/rex-linux-amd64.tar.gz
+          echo "72d7f048dcc5c49496a45f9fd1399664519442bbaf989ec31283f5bc3dd54eb6  rex.tar.gz" | sha256sum --check
+          mkdir rex-bin
+          tar -xzf rex.tar.gz -C rex-bin
+          dirname "$(find "$PWD/rex-bin" -type f -name rex -print -quit)" >> "$GITHUB_PATH"
+      - name: Check real block keys, state restoration and live updates
+        run: python3 test/board_integration.py --native-keys --poll

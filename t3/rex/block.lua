@@ -1,158 +1,65 @@
 -- Entry point loaded by Rex in its own Lua plugin process.
-local Board = require("t3.board")
+local adapter = require("t3.rex")
+local Controller = require("t3.rex.controller")
 local view = require("t3.rex.view")
-local token = os.getenv("T3_ENVIRONMENT_TOKEN")
-local client, config_error = require("t3.rex").new {
-  base_url = os.getenv("T3_HTTP_URL"),
-  token = token ~= "" and token or nil,
-  timeout = 3000,
-}
+local json = require("t3.json")
 
-local function filter(c)
-  local selection = c.rows[c.index]
-  c.rows, c.index = Board.filter(c.snapshot, c.project, c.query, c.pending, selection and selection.id)
+local environments = {}
+local config = assert(json.decode(os.getenv("T3_BOARD_CONFIG") or "[]"))
+for i, entry in ipairs(config) do
+  environments[i] = { name = entry.name, client = assert(adapter.new(entry)) }
 end
+assert(#environments > 0, "missing T3 board configuration")
 
-local function cycle_project(c, step)
-  local projects = c.snapshot.projects
-  local index = 0
-  for i, project in ipairs(projects) do
-    if project.id == c.project then index = i end
-  end
-  local target = projects[(index + step) % (#projects + 1)]
-  c.project = target and target.id
-  filter(c)
-end
-
-local function reset(c)
-  c.snapshot, c.rows, c.index = nil, {}, 1
-  c.query, c.pending, c.editing, c.help = "", false, false, false
-  c.thread, c.detail, c.lines, c.project = nil, nil, nil, nil
-end
-
-local function refresh(block)
-  local c = block.cache
-  if c.loading then return end
-  c.loading = true
-  block:redraw()
-  -- Running the request inside a block-owned timer keeps it out of draw/key.
-  -- Rex ends a plugin's subprocess when its callback returns, so use the
-  -- bounded rex.exec transport here, never the detached rex do transport.
-  block:after(0.01, function(b)
-    local requested = c.thread
-    local result, err
-    if not client then
-      err = config_error
-    elseif c.thread then
-      result, err = Board.conversation(client, c.thread.id)
-    else
-      result, err = Board.snapshot(client)
-    end
-    c.loading = false
-    -- A yielded request may complete after navigation. Only apply it to
-    -- the view that requested it. Authorization failures clear both views.
-    c.denied = err and (err.code == 401 or err.code == 403)
-    if c.denied then
-      reset(c)
-      b:set_title("T3 Threads")
-    elseif c.thread ~= requested then
-      return refresh(b)
-    end
-    c.error = err and Board.error_message(err)
-    if err then
-      if err.code == 404 and c.thread then c.detail, c.lines = nil, nil end
-    elseif c.thread then
-      c.detail, c.lines = result, nil
-    else
-      c.snapshot = result
-      if c.project then cycle_project(c, 0) else filter(c) end
-    end
-    b:redraw()
-  end)
+local creator = "io.github.dl-alexandre.t3"
+local function action(title, keys)
+  local key = type(keys) == "table" and keys[1] or keys
+  return { title = title, keys = keys, run = function(b) Controller.key(b, { key = key }) end }
 end
 
 local function create(b)
-  local c = b.cache
-  reset(c)
-  b:set_title("T3 Threads")
-  refresh(b)
-  b:every(15, function(block)
-    if not c.thread and not c.editing and not c.denied then refresh(block) end
-  end)
-end
-
-local function back(b)
-  local c = b.cache
-  c.thread, c.detail, c.lines, c.error = nil, nil, nil, nil
-  b:set_title("T3 Threads")
-  refresh(b)
-end
-
-local function search(c, e)
-  if e.key == "esc" then
-    c.query, c.editing = c.previous, false
-  elseif e.key == "enter" then
-    c.editing = false
-  elseif e.key == "backspace" then
-    c.query = c.query:gsub("[^\128-\191][\128-\191]*$", "")
-  elseif e.key == "ctrl+u" then
-    c.query = ""
-  elseif e.text and not e.text:find("%c") and #c.query < 128 then
-    c.query = c.query .. e.text
-  end
-  filter(c)
-end
-
-local function key(b, e)
-  local c, k = b.cache, e.key
-  if c.editing then return search(c, e) end
-  if k == "q" then return b:close() end
-  if k == "?" or k == "shift+/" or e.text == "?" then
-    c.help = not c.help
-    return
-  end
-  if c.help then
-    if k == "esc" then c.help = false end
-    return
-  end
-  if k == "r" then return refresh(b) end
-
-  local page = c.page or 1
-  local moves = { up = -1, k = -1, down = 1, j = 1, pageup = -page, pagedown = page }
-  if c.thread then
-    if k == "esc" or k == "left" then return back(b) end
-    if k == "home" then c.top = 1 end
-    if k == "end" then c.top = nil end
-    if moves[k] then c.top = (c.top or c.last_page or 1) + moves[k] end
-  elseif c.snapshot then
-    if k == "tab" or k == "shift+tab" then
-      cycle_project(c, k == "tab" and 1 or -1)
-    elseif k == "a" then
-      c.pending = not c.pending
-      filter(c)
-    elseif k == "/" then
-      c.previous, c.editing = c.query, true
-    elseif k == "esc" then
-      c.query, c.project, c.pending = "", nil, false
-      filter(c)
-    elseif (k == "enter" or k == "right") and c.rows[c.index] then
-      c.thread, c.top, c.last_page, c.error = c.rows[c.index], nil, nil, nil
-      b:set_title("T3 Messages")
-      refresh(b)
-    elseif k == "home" then
-      c.index = 1
-    elseif k == "end" then
-      c.index = math.max(1, #c.rows)
-    elseif moves[k] then
-      c.index = math.max(1, math.min(#c.rows, c.index + moves[k]))
+  -- Preview.2/.3 use raw keys. On .4 the creator advertises the method keys.
+  -- Avoid handling unbound defaults a second time through the legacy handler.
+  local list = rex.call("block_creator.list", {})
+  for _, entry in ipairs(list and list.creators or {}) do
+    if entry.name == creator then
+      b.cache.native_keys = entry.api and type(entry.api.keys) == "table" and #entry.api.keys > 0
     end
   end
+  Controller.create(b, environments)
 end
 
 rex.block_type {
-  name = "io.github.dl-alexandre.t3.board",
+  name = creator .. ".board",
   title = "T3 Thread Board",
   create = create,
-  key = key,
+  key = function(b, ev)
+    if not b.cache.native_keys then Controller.key(b, ev) end
+  end,
+  methods = {
+    refresh = action("Refresh T3", "r"),
+    next_environment = action("Next T3 environment", "e"),
+    next_project = action("Next project", "tab"),
+    previous_project = action("Previous project", "shift+tab"),
+    next_status = action("Next status filter", "s"),
+    toggle_requests = action("Toggle pending requests", "a"),
+    toggle_attention = action("Toggle needs input", "i"),
+    select_next = action("Move down", { "down", "j" }),
+    select_previous = action("Move up", { "up", "k" }),
+    page_up = action("Page up", "pageup"),
+    page_down = action("Page down", "pagedown"),
+    first = action("Go to first", "home"),
+    latest = action("Go to last or follow messages", "end"),
+    open_thread = action("Open recent messages", { "enter", "right" }),
+    back = action("Go back or clear filters", { "esc", "left" }),
+    help = action("Show T3 keys", "?"),
+    quit = action("Close T3 board", "q"),
+    search = {
+      title = "Search T3 threads", keys = "/",
+      args = { type = "object", properties = { query = { type = "string" } } },
+      run = Controller.search,
+    },
+    info = Controller.info,
+  },
   draw = function(block, frame) view.draw(block.cache, frame) end,
 }
